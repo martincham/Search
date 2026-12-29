@@ -27,18 +27,13 @@ final class SharedPinReuseTests: XCTestCase {
         NSApp.setActivationPolicy(.prohibited)
     }
 
-    /// The pin in front in both spaces, from one to the other and back: the
-    /// page stays on its stage, plays on, and loads nothing. With Float a
-    /// video when you leave its tab on, too: the video isn't leaving, it
-    /// comes along.
+    /// The pin in front in the first space, switching to a space whose own tab
+    /// was last selected and back: the pin stays in front, its page stays on
+    /// its stage, plays on, and loads nothing. With Float a video when you
+    /// leave its tab on, too: the video isn't leaving, it comes along (#2909).
     func testSharedPlayerPlaysOnFromSpaceToSpace() async throws {
         try await withSharedPlayer { scene in
             let (browser, window, pin, web) = (scene.browser, scene.window, scene.pin, scene.web)
-            browser.switchSpace(to: scene.second)
-            XCTAssertEqual(browser.activeID, scene.other, "The second space keeps its own tab in front; \(front(scene))")
-            XCTAssertTrue(browser.tabs.contains { $0 === pin }, "The page came along to the second space")
-            browser.select(pin)
-            XCTAssertTrue(browser.active === pin, front(scene))
             try await uncovered(pin)
             try await waitFor { web.superview is StageView && web.window === window }
             let stage = try XCTUnwrap(web.superview as? StageView, "The pin's page is on the window's stage")
@@ -48,10 +43,10 @@ final class SharedPinReuseTests: XCTestCase {
             let time = try XCTUnwrap(before)
             XCTAssertGreaterThan(time, 0)
             browser.prefs.floatsOnLeave = true
-            for space in [scene.first, scene.second, scene.first] {
+            for space in [scene.second, scene.first, scene.second, scene.first] {
                 browser.switchSpace(to: space)
                 XCTAssertEqual(browser.spaceID, space)
-                XCTAssertTrue(browser.active === pin, "The pin is in front there as it was left; \(front(scene))")
+                XCTAssertTrue(browser.active === pin, "The shared pin stays in front across spaces; \(front(scene))")
                 XCTAssertTrue(web.superview === stage && web.window === window, "Its page never leaves the stage")
                 XCTAssertFalse(web.isHiddenOrHasHiddenAncestor, "…nor is hidden")
                 XCTAssertNil(pin.cover, "…nor covered by a picture of itself")
@@ -72,21 +67,27 @@ final class SharedPinReuseTests: XCTestCase {
         }
     }
 
-    /// Left playing for a space with another tab in front, the video floats;
-    /// the pin picked there, it lands in the same page.
+    /// Left playing for a space with separate sign-ins, the video floats; then
+    /// into a shared-sign-in space with another tab in front, the page comes
+    /// along behind it still floating, and the pin picked there lands it back
+    /// in the same page.
     func testSharedPlayerFloatsAndReturnsToItsPin() async throws {
         try await withSharedPlayer(floats: true) { scene in
             let (browser, pin, web) = (scene.browser, scene.pin, scene.web)
             pin.noisy = true
-            browser.switchSpace(to: scene.second)
-            XCTAssertEqual(browser.activeID, scene.other, front(scene))
+            browser.switchSpace(to: scene.separate)
+            XCTAssertEqual(browser.activeID, scene.separateTab, front(scene))
             XCTAssertNotNil(browser.spaceFloat.pending)
             XCTAssertTrue(browser.sounding.contains(pin.id), "Still playing in the space just left")
             XCTAssertTrue(browser.players.isEmpty, "No sidebar flash while WebKit answers")
             try await waitFor { browser.floating == pin.id }
-            XCTAssertEqual(browser.floating, pin.id, "The player floats while another tab is in front")
+            XCTAssertEqual(browser.floating, pin.id, "The player floats while in a separate space")
             XCTAssertFalse(browser.playerHolds.held(pin.id))
             XCTAssertTrue(browser.players.isEmpty)
+
+            browser.switchSpace(to: scene.second)
+            XCTAssertEqual(browser.activeID, scene.other, front(scene))
+            XCTAssertEqual(browser.floating, pin.id, "Still floating while another tab is in front")
             XCTAssertTrue(browser.tabs.contains { $0 === pin }, "The page came along to the second space")
 
             browser.select(pin)
@@ -102,9 +103,10 @@ final class SharedPinReuseTests: XCTestCase {
         }
     }
 
-    /// The same with macOS's picture in picture: the video goes into it as
-    /// its space is left, its page goes along to the next space, and back in
-    /// the first, where the pin is in front, it is in its page again.
+    /// The same with macOS's picture in picture: leaving for a separate space
+    /// sends the video into picture in picture, its page comes along to the
+    /// next shared space behind that space's own tab, and back in the first,
+    /// where the pin is in front, it is in its page again.
     func testPicturedPlayerComesBackWithItsSpace() async throws {
         try await withSharedPlayer(floats: true, style: .system) { scene in
             let (browser, pin, web) = (scene.browser, scene.pin, scene.web)
@@ -119,8 +121,8 @@ final class SharedPinReuseTests: XCTestCase {
                 }); true;
                 """)
             pin.noisy = true
-            browser.switchSpace(to: scene.second)
-            XCTAssertEqual(browser.activeID, scene.other, front(scene))
+            browser.switchSpace(to: scene.separate)
+            XCTAssertEqual(browser.activeID, scene.separateTab, front(scene))
             XCTAssertNotNil(browser.spaceFloat.pending)
             XCTAssertTrue(browser.sounding.contains(pin.id), "Still playing in the space just left")
             XCTAssertTrue(browser.players.isEmpty, "No sidebar flash while WebKit answers")
@@ -128,6 +130,9 @@ final class SharedPinReuseTests: XCTestCase {
             XCTAssertEqual(browser.pictured, pin.id, "Leaving its space sends the video into picture in picture")
             XCTAssertFalse(browser.playerHolds.held(pin.id))
             XCTAssertTrue(browser.players.isEmpty)
+
+            browser.switchSpace(to: scene.second)
+            XCTAssertEqual(browser.activeID, scene.other, front(scene))
             XCTAssertTrue(browser.tabs.contains { $0 === pin }, "The page came along to the second space")
 
             browser.switchSpace(to: scene.first)
@@ -154,6 +159,9 @@ final class SharedPinReuseTests: XCTestCase {
         let second: UUID
         /// The tab the second space has in front: one of its own, with a page.
         let other: Search.Tab.ID
+        /// A space with separate sign-ins and a tab of its own in front.
+        let separate: UUID
+        let separateTab: Search.Tab.ID
         /// Whether the pin's view began loading a document since it was pinned.
         let loadedAgain: () -> Bool
     }
@@ -222,6 +230,14 @@ final class SharedPinReuseTests: XCTestCase {
         let own = try XCTUnwrap(browser.active)
         own.restore(url: try XCTUnwrap(URL(string: "about:blank#other")), title: "other")
         let other = own.id
+        let separate = Space(id: UUID(), name: "Separate", colour: 2, sharesSignIns: false)
+        Spaces.known[separate.id] = separate
+        browser.spaces.append(separate)
+        browser.switchSpace(to: separate.id)
+        XCTAssertEqual(browser.spaceID, separate.id)
+        let apart = try XCTUnwrap(browser.active)
+        apart.restore(url: try XCTUnwrap(URL(string: "about:blank#separate")), title: "separate")
+        let separateTab = apart.id
         browser.switchSpace(to: first)
         XCTAssertEqual(browser.spaceID, first)
 
@@ -264,7 +280,8 @@ final class SharedPinReuseTests: XCTestCase {
         }
         defer { navigation.invalidate() }
         try await body(Scene(browser: browser, window: window, pin: pin, web: web, first: first, second: second.id,
-                             other: other, loadedAgain: { loadedAgain }))
+                             other: other, separate: separate.id, separateTab: separateTab,
+                             loadedAgain: { loadedAgain }))
     }
 
     /// What is in front, for a failure to say: two tab ids that differ tell

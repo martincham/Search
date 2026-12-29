@@ -126,6 +126,7 @@ def case_same_url_and_restart(t):
         sv.ev(tab, f"window.name = '{marker}'")
         pins.append(tab)
     views = {x["id"]: x["web"] for x in sv.sp("state")["tabs"] if x["id"] in pins}
+    first_loose = sv.page("first-loose")
     cold = space("new", name="Second")
     t.ok("a space not yet gone to opens on an empty tab", front(cold)["blank"], front(cold))
     there = {x["id"]: x["web"] for x in cold["tabs"] if x["id"] in pins}
@@ -134,7 +135,8 @@ def case_same_url_and_restart(t):
     t.ok("…and their own document", names == ["first", "second"], names)
     sv.page("second-loose")
     back = space("go", index=1)
-    t.ok("the first space still has its pin in front", back["activeID"] == pins[1], back["activeID"])
+    t.ok("the first space still has its tab in front", back["activeID"] == first_loose, back["activeID"])
+    select(pins[1])
     sv.sp("save")
     sv.quit()
     sv.launch()
@@ -145,7 +147,8 @@ def case_same_url_and_restart(t):
     web = next(x["web"] for x in restored["tabs"] if x["id"] == active)
     t.ok("…with its page", bool(web), web)
     second = space("go", index=2)
-    t.ok("the second space has its own tab in front", front(second)["url"].endswith("/second-loose"), front(second))
+    t.ok("switching from the shared pin keeps it in front in the second space",
+         second["activeID"] == active, (active, second["activeID"]))
     same = next(x["web"] for x in second["tabs"] if x["id"] == active)
     t.ok("…and the pin there is the same page", same == web, (web, same))
 
@@ -185,8 +188,8 @@ def restart_in_a_separate_space(t, reuse, go_home):
             state = space("go", window=window, index=index)
             pin = shared(state)
             ahead = front(state)
-            if index == owner:
-                t.ok(f"{where}, space {index}: the pin is in front, as it was left", ahead["id"] == pin["id"], ahead)
+            if index == owner or (reuse and index == 2):
+                t.ok(f"{where}, space {index}: the pin is in front", ahead["id"] == pin["id"], ahead)
             else:
                 t.ok(f"{where}, space {index}: its own tab is in front", ahead["url"].endswith("/loose"), ahead)
             command("select", id=pin["id"], window=window)
@@ -445,13 +448,36 @@ def case_drawn_on_the_way_in_strip(t):
     drawn_on_the_way_in(t, sidebar=False)
 
 
+def case_shared_pin_focus_persists(t):
+    """switching spaces while viewing a shared pin keeps it in front, mid-swipe too (#2909)"""
+    sv.setup(spaces=True, **{KEY: True, "float.leave": False})
+    sv.launch()
+    command("window")
+    pin = sv.page("home")
+    command("pin", id=pin)
+    command("pin", id=pin, everywhere=True)
+    space("new", name="Second")
+    other = sv.page("other")
+    space("go", index=1)
+    select(pin)
+    state = settled(done=lambda state: state["activeID"] == pin)
+    held, second = held_short()
+    t.ok("mid-swipe from a shared pin, the destination previews the shared pin in front",
+         held.get("swipe", 0) != 0 and second.get("active") == pin, (pin, second))
+    let_go(t, "shared pin focus", state)
+    arrived = space("go", index=2)
+    t.ok("landing in Space 2 keeps the shared pin selected instead of its previous tab",
+         arrived["activeID"] == pin, (pin, other, arrived["activeID"]))
+
+
 def main():
     t = sv.T()
     for case in [case_previously_loaded_pin_goes_home, case_previously_loaded_pin_stays, case_same_url_and_restart,
                  case_restart_in_a_separate_space, case_restart_in_a_separate_space_pins_go_home,
                  case_restart_in_a_separate_space_reuse_off, case_live_page_past_a_separate_space,
                  case_page_moved_while_away, case_deletion_and_what_stays_apart, case_toggle_and_unshare,
-                 case_drawn_on_the_way_in_column, case_drawn_on_the_way_in_strip]:
+                 case_drawn_on_the_way_in_column, case_drawn_on_the_way_in_strip,
+                 case_shared_pin_focus_persists]:
         print(f"— {case.__doc__}")
         try:
             case(t)

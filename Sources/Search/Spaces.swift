@@ -621,14 +621,18 @@ extension Browser {
         if reusePins, parked[id] == nil { parked[id] = loadRow(id) }
         if reusePins, sharesPinPages(in: spaceID) { sharedPinOwner = spaceID }
         let livePins = reusablePins(for: parked[id]?.tabs ?? [], in: id)
+        let carried = carriedSharedPin(using: livePins)
         let returningVideo = parked[id].map { row in
-            guard let active = row.active else { return false }
+            let incomingActive = carried.flatMap { tab in
+                row.tabs.first { $0.pinID == tab.pinID }?.id
+            } ?? row.active
+            guard let active = incomingActive else { return false }
             let visible = prefs.splitView ? row.splits.first { $0.contains(active) }?.tabs ?? [active] : [active]
             return visible.contains { member in
                 let pin = row.tabs.first { $0.id == member }?.pinID
                 let live = pin.flatMap { livePins[$0]?.tab }
                 let arriving = live?.id ?? member
-                return arriving == floating || arriving == pictured || (live != nil && arriving == activeID)
+                return arriving == floating || arriving == pictured || (live != nil && visibleTabIDs.contains(arriving))
             }
         } ?? false
         if !returningVideo { leavingSpace() }
@@ -646,6 +650,7 @@ extension Browser {
         // spaces remember which pin was selected under its local tab ID.
         if !livePins.isEmpty, var destination = parked[id] {
             exchangePins(into: &destination, using: livePins)
+            applyCarriedSharedPin(carried, to: &destination)
             parked[id] = destination
         }
         if reusePins, sharesPinPages(in: id) { sharedPinOwner = id }
@@ -980,31 +985,56 @@ extension Browser {
         return found
     }
 
+    /// The shared pin on screen when its live tab is carrying over into the
+    /// destination space: with Use the same tab across spaces on, staying on
+    /// that pin keeps it in front instead of jumping to the destination
+    /// space's previous tab (#2909).
+    private func carriedSharedPin(using livePins: SharedPinSources) -> Tab? {
+        guard prefs.reusesSharedPins, sharesPinPages(in: spaceID),
+              let current = active, current.everywhere, !hides(current),
+              let pin = current.pinID, livePins[pin]?.tab === current else { return nil }
+        return current
+    }
+
+    /// Put a carried shared pin in front of `row` after its live tabs have
+    /// been placed there, keeping a shared split's focused pane in sync.
+    private func applyCarriedSharedPin(_ carried: Tab?, to row: inout Parked) {
+        guard let carried, row.tabs.contains(where: { $0.id == carried.id }) else { return }
+        row.active = carried.id
+        if prefs.splitView, let index = row.splits.firstIndex(where: { $0.contains(carried.id) }) {
+            row.splits[index].focused = carried.id
+        }
+    }
+
     /// A parked row as it is drawn while it passes during a swipe between
     /// spaces (SideBar.mapPage, TabBar.page): with the same tab used across
     /// spaces, each pin every space shows as the page that will come in with
-    /// the space, in front if the row's own tab for it was. Drawn as parked,
-    /// the pin was the tab standing in for it until the space was taken:
-    /// asleep, so its icon dimmed and its count gone, both back as it landed.
-    /// Only for the drawing: the rows keep their tabs until enter exchanges
-    /// them, and nothing is woken.
+    /// the space, in front when that pin is carrying over from the space on
+    /// screen or when the row's own tab for it was. Drawn as parked, the pin
+    /// was the tab standing in for it until the space was taken: asleep, so
+    /// its icon dimmed and its count gone, both back as it landed. Only for
+    /// the drawing: the rows keep their tabs until enter exchanges them, and
+    /// nothing is woken.
     func arrivingRow(_ id: UUID) -> Parked {
         guard var row = parked[id] else { return Parked(tabs: [], active: nil) }
+        // Only from rows in memory: asked for the pages of one that isn't,
+        // reusablePins reads it from its file, and nothing is read for a
+        // drawing. That row has no page open to draw.
+        let ownerLoaded = sharedPinOwner.map { $0 == spaceID || parked[$0] != nil } ?? true
+        if ownerLoaded {
+            let live = reusablePins(for: row.tabs, in: id)
+            for index in row.tabs.indices {
+                guard let pin = row.tabs[index].pinID, let coming = live[pin]?.tab,
+                      coming !== row.tabs[index] else { continue }
+                row.replaceTab(at: index, with: coming)
+            }
+            applyCarriedSharedPin(carriedSharedPin(using: live), to: &row)
+        }
         // Nothing in front: the blank tab it will open on (frontBlank).
         if row.active == nil {
             let blank = blankAhead(id)
             row.tabs.append(blank)
             row.active = blank.id
-        }
-        // Only from rows in memory: asked for the pages of one that isn't,
-        // reusablePins reads it from its file, and nothing is read for a
-        // drawing. That row has no page open to draw.
-        if let owner = sharedPinOwner, owner != spaceID, parked[owner] == nil { return row }
-        let live = reusablePins(for: row.tabs, in: id)
-        for index in row.tabs.indices {
-            guard let pin = row.tabs[index].pinID, let coming = live[pin]?.tab,
-                  coming !== row.tabs[index] else { continue }
-            row.replaceTab(at: index, with: coming)
         }
         return row
     }

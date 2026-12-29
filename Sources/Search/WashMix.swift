@@ -105,7 +105,9 @@ extension Browser {
         if space.id == spaceID {
             home = homeBehindChrome
         } else {
-            let row = spaces.indices.contains(index) ? parked[space.id] : beyondPage(index < 0 ? -1 : 1)?.row
+            let row = spaces.indices.contains(index)
+                ? (homeCanShow && parked[space.id] != nil ? arrivingRow(space.id) : parked[space.id])
+                : beyondPage(index < 0 ? -1 : 1)?.row
             home = homeBehind(row)
         }
         return (home ? nil : space.look, home)

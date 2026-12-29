@@ -381,6 +381,256 @@ final class SharedPinLandingTests: XCTestCase {
         }
     }
 
+    /// With Use the same tab across spaces on, switching from a shared pin to
+    /// another space that shares sign-ins keeps that pin in front instead of
+    /// jumping to the destination space's previous tab (#2909), in the switch
+    /// itself and in the swipe/glide preview (arrivingRow, showAhead).
+    func testSwitchingSpacesWhileViewingASharedPinKeepsItInFront() async throws {
+        try await withSharedPin(reuse: true) { browser, pin in
+            let first = browser.spaceID
+            let second = addSpace("Second", to: browser)
+            let third = addSpace("Third", to: browser)
+            _ = pin.web
+
+            // Space B has a regular tab selected; Space C has a space-specific pin selected.
+            browser.switchSpace(to: second.id)
+            let regular = browser.newTab()
+            regular.setAddressOptimistically(URL(string: "https://regular.example/")!)
+            XCTAssertTrue(browser.active === regular)
+
+            browser.switchSpace(to: third.id)
+            let ownPin = browser.newTab()
+            ownPin.setAddressOptimistically(URL(string: "https://own-pin.example/")!)
+            browser.pin(ownPin)
+            XCTAssertFalse(ownPin.everywhere)
+            XCTAssertTrue(browser.active === ownPin)
+
+            // Back in Space A on the shared pin.
+            browser.switchSpace(to: first)
+            browser.select(pin)
+            XCTAssertTrue(browser.active === pin)
+
+            // Preview and switch to Space B (regular tab was last active there).
+            let drawnSecond = browser.arrivingRow(second.id)
+            XCTAssertEqual(drawnSecond.active, pin.id, "Swipe preview highlights the carried shared pin")
+            browser.showAhead(second.id)
+            XCTAssertTrue(browser.pageAhead === pin, "Glide preview stays on the carried shared pin")
+
+            // Keyboard index switch (⌃2).
+            browser.switchSpace(index: 1)
+            XCTAssertEqual(browser.spaceID, second.id)
+            XCTAssertTrue(browser.active === pin, "Shared pin stays selected in Space B")
+
+            // Next Space step to Space C (space-specific pin was last active there).
+            let drawnThird = browser.arrivingRow(third.id)
+            XCTAssertEqual(drawnThird.active, pin.id)
+            browser.stepSpace(1)
+            XCTAssertEqual(browser.spaceID, third.id)
+            XCTAssertTrue(browser.active === pin, "Shared pin stays selected in Space C")
+        }
+    }
+
+    /// Leaving from a regular tab or a space-specific pin still restores the
+    /// destination space's previous active tab (#2909).
+    func testSwitchingSpacesFromANonSharedTabRestoresTheDestinationsTab() async throws {
+        try await withSharedPin(reuse: true) { browser, pin in
+            let first = browser.spaceID
+            let second = addSpace("Second", to: browser)
+            _ = pin.web
+
+            browser.switchSpace(to: second.id)
+            let other = browser.newTab()
+            other.setAddressOptimistically(URL(string: "https://other.example/")!)
+
+            browser.switchSpace(to: first)
+            let regular = browser.newTab()
+            regular.setAddressOptimistically(URL(string: "https://regular.example/")!)
+            XCTAssertTrue(browser.active === regular)
+            XCTAssertEqual(browser.arrivingRow(second.id).active, other.id)
+            browser.switchSpace(to: second.id)
+            XCTAssertTrue(browser.active === other, "Switching from a regular tab restores Space B's tab")
+
+            // Space-specific pin in Space B back to Space A (which left on `regular`).
+            let ownPin = browser.newTab()
+            ownPin.setAddressOptimistically(URL(string: "https://own.example/")!)
+            browser.pin(ownPin)
+            XCTAssertFalse(ownPin.everywhere)
+            XCTAssertEqual(browser.arrivingRow(first).active, regular.id)
+            browser.switchSpace(to: first)
+            XCTAssertTrue(browser.active === regular, "Switching from a space-specific pin restores Space A's tab")
+        }
+    }
+
+    /// With Use the same tab across spaces off, each space keeps its own
+    /// active tab even when switching from a shared pin (#2909).
+    func testSwitchingSpacesFromASharedPinRestoresPreviousTabWithSettingOff() async throws {
+        try await withSharedPin(reuse: false) { browser, pin in
+            let first = browser.spaceID
+            let second = addSpace("Second", to: browser)
+            _ = pin.web
+
+            browser.switchSpace(to: second.id)
+            let other = browser.newTab()
+            other.setAddressOptimistically(URL(string: "https://other.example/")!)
+
+            browser.switchSpace(to: first)
+            browser.select(pin)
+            XCTAssertEqual(browser.arrivingRow(second.id).active, other.id)
+            browser.switchSpace(to: second.id)
+            XCTAssertTrue(browser.active === other)
+        }
+    }
+
+    /// A space with separate sign-ins does not share the live pin page, so
+    /// switching to or from it restores the destination space's previous tab.
+    func testSeparateSignInSpaceDoesNotCarrySharedPinFocus() async throws {
+        try await withSharedPin(reuse: true) { browser, pin in
+            let first = browser.spaceID
+            let second = addSpace("Second", to: browser)
+            let separate = addSpace("Separate", to: browser, sharesSignIns: false)
+            _ = pin.web
+
+            browser.switchSpace(to: second.id)
+            let secondTab = browser.newTab()
+            secondTab.setAddressOptimistically(URL(string: "https://second.example/")!)
+
+            browser.switchSpace(to: separate.id)
+            let separateTab = browser.newTab()
+            separateTab.setAddressOptimistically(URL(string: "https://separate.example/")!)
+
+            browser.switchSpace(to: first)
+            browser.select(pin)
+            XCTAssertEqual(browser.arrivingRow(separate.id).active, separateTab.id)
+            browser.switchSpace(to: separate.id)
+            XCTAssertTrue(browser.active === separateTab, "Separate space keeps its own tab")
+
+            // Switching from the separate space's copy of the shared pin to a shared space.
+            let separatePin = try XCTUnwrap(browser.tabs.first { $0.pinID == pin.pinID })
+            browser.select(separatePin)
+            XCTAssertEqual(browser.arrivingRow(second.id).active, secondTab.id)
+            browser.switchSpace(to: second.id)
+            XCTAssertTrue(browser.active === secondTab, "Separate space's shared pin does not override Space B's tab")
+        }
+    }
+
+    /// Switching from a shared pin to an empty space keeps that pin selected
+    /// and does not fabricate a blank preview tab in arrivingRow (#2909).
+    func testSwitchingToAnEmptySpaceWhileViewingASharedPinKeepsItWithoutABlank() async throws {
+        try await withSharedPin(reuse: true) { browser, pin in
+            let empty = addSpace("Empty", to: browser)
+            _ = pin.web
+            browser.parked[empty.id] = browser.loadRow(empty.id)
+            XCTAssertNil(browser.parked[empty.id]?.active)
+
+            let drawn = browser.arrivingRow(empty.id)
+            XCTAssertEqual(drawn.active, pin.id)
+            XCTAssertNil(browser.blanksAhead[empty.id], "No blank preview tab is made when the shared pin stays in front")
+
+            browser.switchSpace(to: empty.id)
+            XCTAssertTrue(browser.active === pin)
+        }
+    }
+
+    /// When a shared pin is asleep and the destination space already has its
+    /// own open page for that pin, the sleeping tab does not carry over and
+    /// does not override the destination space's active tab (#2909).
+    func testASleepingSharedPinThatDoesNotCarryOverKeepsDestinationsTab() async throws {
+        try await withSharedPin(reuse: true) { browser, pin in
+            let second = addSpace("Second", to: browser)
+            pin.rest()
+            XCTAssertNil(pin.built)
+
+            browser.parked[second.id] = browser.loadRow(second.id)
+            let theirs = try XCTUnwrap(browser.parked[second.id]?.tabs.first { $0.pinID == pin.pinID })
+            theirs.wake()
+            let other = Tab(space: second.id)
+            browser.prepare(other)
+            other.setAddressOptimistically(URL(string: "https://other.example/")!)
+            browser.parked[second.id]?.tabs.append(other)
+            browser.parked[second.id]?.active = other.id
+
+            XCTAssertEqual(browser.arrivingRow(second.id).active, other.id)
+            browser.switchSpace(to: second.id)
+            XCTAssertTrue(browser.active === other)
+        }
+    }
+
+    /// A shared pinned Split View stays on screen with the same focused pane
+    /// when switching spaces while viewing it (#2909).
+    func testSwitchingSpacesWhileViewingASharedPinnedSplitKeepsItsFocusedPane() async throws {
+        try await withSharedPin(reuse: true) { browser, firstPin in
+            let savedSplit = browser.prefs.splitView
+            defer { browser.prefs.splitView = savedSplit }
+            browser.prefs.splitView = true
+
+            let first = browser.spaceID
+            let second = addSpace("Second", to: browser)
+            let secondPin = browser.newTab()
+            secondPin.setAddressOptimistically(URL(string: "about:blank#shared-2")!)
+            browser.unpin(firstPin)
+            browser.pair(secondPin, with: firstPin, onLeft: false)
+            browser.pin(firstPin)
+            browser.shareEverywhere(firstPin)
+            XCTAssertTrue(firstPin.everywhere && secondPin.everywhere)
+            _ = firstPin.web
+            _ = secondPin.web
+
+            browser.switchSpace(to: second.id)
+            let regular = browser.newTab()
+            regular.setAddressOptimistically(URL(string: "https://regular.example/")!)
+            XCTAssertTrue(browser.active === regular)
+
+            browser.switchSpace(to: first)
+            browser.select(secondPin)
+            XCTAssertTrue(browser.active === secondPin)
+            XCTAssertEqual(browser.activeSplit?.tabs, [firstPin.id, secondPin.id])
+
+            let drawn = browser.arrivingRow(second.id)
+            XCTAssertEqual(drawn.active, secondPin.id)
+            XCTAssertEqual(drawn.splits.first { $0.contains(secondPin.id) }?.focused, secondPin.id)
+
+            browser.switchSpace(to: second.id)
+            XCTAssertTrue(browser.active === secondPin)
+            XCTAssertEqual(browser.activeSplit?.tabs, [firstPin.id, secondPin.id])
+            XCTAssertEqual(browser.activeSplit?.focused, secondPin.id)
+        }
+    }
+
+    /// Staying on a shared pin across a space switch does not trigger
+    /// leavingSpace() / floating video; leaving for a separate sign-in space
+    /// still does (#2909).
+    func testStayingOnASharedPinDoesNotTriggerSpaceFloat() async throws {
+        try await withSharedPin(reuse: true) { browser, pin in
+            let savedFloat = browser.prefs.floatsOnLeave
+            defer { browser.prefs.floatsOnLeave = savedFloat }
+            browser.prefs.floatsOnLeave = true
+
+            let first = browser.spaceID
+            let second = addSpace("Second", to: browser)
+            let separate = addSpace("Separate", to: browser, sharesSignIns: false)
+            pin.setAddressOptimistically(URL(string: "https://video.example/")!)
+            _ = pin.web
+            pin.noisy = true
+            XCTAssertTrue(pin.isWeb && !pin.asleep)
+
+            browser.switchSpace(to: second.id)
+            let regular = browser.newTab()
+            regular.setAddressOptimistically(URL(string: "https://regular.example/")!)
+
+            browser.switchSpace(to: first)
+            browser.select(pin)
+            browser.spaceFloat = SpaceFloatRequest()
+
+            browser.switchSpace(to: second.id)
+            XCTAssertTrue(browser.active === pin)
+            XCTAssertNil(browser.spaceFloat.pending, "Staying on the shared pin must not trigger leavingSpace()")
+
+            browser.switchSpace(to: separate.id)
+            XCTAssertNotNil(browser.spaceFloat.pending, "Leaving for a separate sign-in space still triggers leavingSpace()")
+            browser.spaceFloat = SpaceFloatRequest()
+        }
+    }
+
     /// The private window (#1861) has no pins and no spaces of its own, so
     /// none of the shared pages are its to hold: asked afresh, as the
     /// settings' switches ask every window, it still holds none, while a
@@ -442,13 +692,16 @@ final class SharedPinLandingTests: XCTestCase {
     }
 
     /// The tab in front at the first visit to a space with no session of its
-    /// own. `preloadedWith`: its row read ahead of the visit, as the window
-    /// reads the rows of spaces not yet gone to, with the setting as given at
-    /// that moment and as withSharedPin has it by the time of the visit.
+    /// own, leaving from an ordinary tab rather than a shared pin.
+    /// `preloadedWith`: its row read ahead of the visit, as the window reads
+    /// the rows of spaces not yet gone to, with the setting as given at that
+    /// moment and as withSharedPin has it by the time of the visit.
     private func landing(in browser: Browser, preloadedWith setting: Bool? = nil) async -> Tab? {
         let prefs = browser.prefs
         let reuse = prefs.pinsSameTab
         let first = browser.spaceID
+        let own = browser.newTab()
+        own.setAddressOptimistically(URL(string: "https://own.example/")!)
         let space = addSpace("Empty", to: browser)
         if let setting {
             prefs.pinsSameTab = setting
